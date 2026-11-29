@@ -30,6 +30,8 @@ struct Model {
 
     int greedy(const std::vector<int>& prefix) const;
     int sample(const std::vector<int>& prefix, Rng& rng) const;
+    // n highest-probability tokens, prob desc, id asc on ties
+    std::vector<int> topk(const std::vector<int>& prefix, int n) const;
 };
 
 // deterministic fake model: scores come from a hash of the last few
