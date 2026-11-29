@@ -1,5 +1,6 @@
 #include "../src/model.h"
 #include "../src/spec.h"
+#include "../src/tree.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -13,8 +14,10 @@ static void usage() {
     printf("draft - speculative decoding for llm inference\n");
     printf("usage:\n");
     printf("  draft demo [--k N] [--agree F] [--tokens N] [--seed N] [--prompt 1,2,3]\n");
+    printf("  draft demo --branch B --depth D [--agree F] [--tokens N] [--seed N]\n");
     printf("  draft verify\n");
     printf("  draft bench [--tokens N] [--seed N]\n");
+    printf("  draft bench --tree [--agree F] [--tokens N] [--seed N]\n");
 }
 
 static int flag_int(int argc, char** argv, const char* name, int def) {
@@ -55,6 +58,8 @@ static void print_tokens(const std::vector<int>& tokens) {
 
 static int cmd_demo(int argc, char** argv) {
     int k = flag_int(argc, argv, "--k", 4);
+    int branch = flag_int(argc, argv, "--branch", 0);
+    int depth = flag_int(argc, argv, "--depth", 3);
     double agree = flag_double(argc, argv, "--agree", 0.8);
     int max_tokens = flag_int(argc, argv, "--tokens", 24);
     uint64_t seed = (uint64_t)flag_int(argc, argv, "--seed", 42);
@@ -62,10 +67,29 @@ static int cmd_demo(int argc, char** argv) {
 
     FakeModel target(seed);
     PerturbedModel draft(target, agree, seed + 1);
-    SpecDecoder dec(target, draft, k);
 
     printf("prompt ");
     print_tokens(prompt);
+    if (branch > 0) {
+        TreeDecoder dec(target, draft, branch, depth);
+        Tree tree = dec.build(prompt);
+        printf(", tree branch=%d depth=%d (%d draft tokens per round), draft agreement %.2f\n",
+               branch, depth, tree.draft_tokens(), agree);
+        Result r = dec.decode_tree_greedy(prompt, max_tokens);
+        printf("generated ");
+        print_tokens(r.tokens);
+        printf("\n");
+        printf("target forwards: %d (plain greedy would need %d)\n",
+               r.stats.target_forwards, r.stats.tokens);
+        printf("draft forwards: %d, proposed %d, accepted %d (%.0f%%)\n",
+               r.stats.draft_forwards, r.stats.proposed, r.stats.accepted,
+               r.stats.acceptance_rate() * 100);
+        printf("tokens per target forward: %.2f, speedup at draft cost 0.1x: %.2fx\n",
+               r.stats.tokens_per_forward(), r.stats.speedup());
+        return 0;
+    }
+
+    SpecDecoder dec(target, draft, k);
     printf(", k=%d, draft agreement %.2f\n", k, agree);
 
     Result r = dec.decode_greedy(prompt, max_tokens);
@@ -154,6 +178,42 @@ static int cmd_verify() {
         check(tv < 0.06, "sampled first token matches target distribution", fails);
     }
 
+    // greedy tree decoding must match plain greedy exactly
+    for (auto& prompt : prompts) {
+        int branches[] = {1, 2, 4};
+        int depths[] = {1, 2, 3, 4};
+        for (int b : branches) {
+            for (int d : depths) {
+                for (double agree : agrees) {
+                    FakeModel target(42);
+                    PerturbedModel draft(target, agree, 7);
+                    TreeDecoder dec(target, draft, b, d);
+                    Result r = dec.decode_tree_greedy(prompt, 30);
+                    std::vector<int> plain = SpecDecoder::greedy_only(target, prompt, 30);
+                    char name[128];
+                    snprintf(name, sizeof(name), "greedy tree matches plain (b=%d d=%d agree=%.1f prompt %d)",
+                             b, d, agree, prompt[0]);
+                    check(r.tokens == plain, name, fails);
+                }
+            }
+        }
+    }
+
+    // a tree catches the draft being almost right: at agree 0.0 the
+    // target token is the draft's second choice, so branch 2 still
+    // gets depth+1 tokens per forward where the chain gets one
+    {
+        FakeModel target(42);
+        PerturbedModel draft(target, 0.0, 7);
+        TreeDecoder tree_dec(target, draft, 2, 4);
+        Result t = tree_dec.decode_tree_greedy({5, 12, 7}, 20);
+        check(t.stats.tokens_per_forward() == 5.0, "agree 0.0 branch 2 gets 5 tokens per forward", fails);
+        SpecDecoder chain_dec(target, draft, 4);
+        Result c = chain_dec.decode_greedy({5, 12, 7}, 20);
+        check(c.stats.tokens_per_forward() == 1.0, "agree 0.0 chain gets 1 token per forward", fails);
+        check(t.tokens == c.tokens, "tree and chain agree on the tokens", fails);
+    }
+
     printf(fails ? "verify: %d failures\n" : "verify: ok\n", fails);
     return fails ? 1 : 0;
 }
@@ -161,6 +221,30 @@ static int cmd_verify() {
 static int cmd_bench(int argc, char** argv) {
     int max_tokens = flag_int(argc, argv, "--tokens", 200);
     uint64_t seed = (uint64_t)flag_int(argc, argv, "--seed", 42);
+    bool tree = false;
+    for (int i = 0; i < argc; i++)
+        if (strcmp(argv[i], "--tree") == 0) tree = true;
+    double agree = flag_double(argc, argv, "--agree", 0.8);
+
+    if (tree) {
+        int shapes[][2] = {{1, 4}, {2, 2}, {2, 3}, {2, 4}, {4, 2}, {4, 3}};
+        printf("tree speculation, agree %.2f, %d tokens\n", agree, max_tokens);
+        printf("%6s %5s %6s %8s %10s %8s\n", "branch", "depth", "nodes", "accept%", "tok/fwd", "speedup");
+        for (auto& shape : shapes) {
+            int b = shape[0], d = shape[1];
+            FakeModel target(seed);
+            PerturbedModel draft(target, agree, seed + 1);
+            TreeDecoder dec(target, draft, b, d);
+            Tree built = dec.build({5, 12, 7});
+            Result r = dec.decode_tree_greedy({5, 12, 7}, max_tokens);
+            printf("%6d %5d %6d %7.0f%% %10.2f %8.2fx\n", b, d, built.draft_tokens(),
+                   r.stats.acceptance_rate() * 100,
+                   r.stats.tokens_per_forward(), r.stats.speedup());
+        }
+        printf("nodes is draft tokens per round, speedup assumes one draft forward costs 0.1 of a target forward.\n");
+        return 0;
+    }
+
     int ks[] = {0, 1, 2, 4, 8, 16};
     double agrees[] = {0.5, 0.8, 0.95};
 
