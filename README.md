@@ -37,15 +37,25 @@ watch one decode run:
   ./draft demo
   ./draft demo --k 8 --agree 0.95 --tokens 24
 
+watch one tree decode run:
+  ./draft demo --branch 2 --depth 3 --agree 0.8
+
 check the invariants:
   ./draft verify
 
 sweep draft lengths and agreement:
   ./draft bench
 
+sweep tree shapes:
+  ./draft bench --tree
+  ./draft bench --tree --agree 0.5
+
 flags:
   demo takes --k, --agree, --tokens, --seed, --prompt (like 5,12,7).
-  bench takes --tokens and --seed. agreement is the fraction of
+  demo with --branch B --depth D runs tree speculation instead of the
+  chain: the draft proposes B alternatives at each of D levels.
+  bench takes --tokens and --seed. bench --tree takes --agree and
+  sweeps branch/depth shapes at that agreement. agreement is the fraction of
   prefixes where the draft is left untouched, not the acceptance
   rate: once the draft drifts off the target path the later tokens
   keep missing, so acceptance compounds down with k.
@@ -65,6 +75,20 @@ how it works:
   target forward, and a speedup estimate that assumes one draft
   forward costs 0.1 of a target forward.
 
+  tree speculation is the same idea with a branched draft: instead
+  of one chain of k tokens, the draft proposes the top B tokens at
+  each of D levels, so the tree holds up to B + B^2 + ... + B^D
+  tokens and the target verifies all of them in one pass. the walk
+  follows the child that matches the target greedy token at each
+  level, so a draft that is almost right still gets accepted: with
+  this fake draft, the target token is always the draft's first or
+  second choice, so a branch 2 tree gets the full depth + 1 tokens
+  per forward even when agreement is 0.0, where the chain gets one.
+  branch 1 depth k is exactly the chain. the tree is capped at 1024
+  nodes so a wild branch/depth cant hang the run, and nodes past eos
+  are never expanded. sampled mode stays a chain for now, the tree
+  is greedy only.
+
 numbers from this box:
   demo, k=4 agree 0.8: 24 tokens in 9 target forwards (plain greedy
   needs 24), 42% acceptance, 2.67 tokens per forward, 1.90x speedup.
@@ -72,7 +96,14 @@ numbers from this box:
   and 3.32x speedup, k=16 gives 11.76 tokens per forward and 4.52x.
   bench, agree 0.5: k=4 gives 1.87 tokens per forward and 1.34x,
   k=16 drops to 0.75x, slower than not speculating at all.
+  tree bench, 200 tokens, agree 0.8: branch 2 depth 3 (14 nodes a
+  round) gives 4.00 tokens per forward and 2.35x speedup, just ahead
+  of the chain at k=4 (3.23, 2.30x). branch 4 depth 3 (84 nodes)
+  still gets 4.00 tokens per forward but drops to 1.29x, the draft
+  forwards eat the win. the tree pays off most when the draft is
+  bad: at agree 0.5 the chain at k=4 is 1.34x and branch 2 depth 3
+  is still 2.35x, because the second choice catches what the first
+  missed.
 
 follow-ups:
-  tree speculation (branch the draft, verify all paths in one pass),
   adaptive k that grows and shrinks with the acceptance rate.
