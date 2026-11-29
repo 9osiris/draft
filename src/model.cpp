@@ -43,6 +43,18 @@ int Model::sample(const std::vector<int>& prefix, Rng& rng) const {
     return sample_from(dist(prefix), rng);
 }
 
+std::vector<int> Model::topk(const std::vector<int>& prefix, int n) const {
+    std::vector<double> d = dist(prefix);
+    std::vector<int> idx(d.size());
+    for (size_t i = 0; i < idx.size(); i++) idx[i] = (int)i;
+    std::sort(idx.begin(), idx.end(), [&](int a, int b) {
+        if (d[a] != d[b]) return d[a] > d[b];
+        return a < b;
+    });
+    if (n < (int)idx.size()) idx.resize(n);
+    return idx;
+}
+
 int sample_from(const std::vector<double>& dist, Rng& rng) {
     double total = 0;
     for (double p : dist) total += p;
